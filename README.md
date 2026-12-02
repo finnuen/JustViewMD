@@ -301,24 +301,30 @@ application, including its front end. Put it wherever you like and run it.
 build.bat
 ```
 
-The script finds a compiler (MSVC first, then MinGW-w64), bumps the version,
-configures, builds and copies the result to `dist\`:
+The script finds a compiler (MSVC first, then MinGW-w64), moves the version when
+the sources changed, configures, builds and copies the result to `dist\`:
 
 ```
 dist\JustViewMD_v<version>.exe
 ```
 
-Every build carries a version in its name, and bumps the last number unless you
-say otherwise:
+Every build carries a version in its name, and the last number moves only when
+something that goes into the executable changed:
 
 | Command | Version the build carries |
 | --- | --- |
-| `build.bat` | minor +1, e.g. `1.5` becomes `1.6` |
+| `build.bat` | minor +1 if `src\`, `assets\` or `CMakeLists.txt` changed since the last build; otherwise unchanged |
 | `build.bat --keep-version` | the number already in `CMakeLists.txt`, unchanged |
 | `build.bat --version 2.0` | exactly that number; nothing is bumped |
+| `build.bat --debug` | unchanged, because a debug build never consumes a version |
 
-The number lives in one line of `CMakeLists.txt`, and the script edits that line
-rather than a copy of it (see [Releasing](#releasing)).
+The number lives in one line of `CMakeLists.txt`, and `tools\bump-version.ps1`
+edits that line rather than a copy of it (see [Releasing](#releasing)). It
+compares a content fingerprint of the sources with the one recorded in
+`.version-stamp` after the last successful build, so a fresh clone, a
+`git checkout`, a touched file, an edited README or a deleted `build\` folder
+never bump it; only a real change to the program does. A failed build does not
+stamp, so the next one still sees the change.
 
 One file. On the first start of a version the executable unpacks its front end
 into `%LOCALAPPDATA%\JustViewMD\assets\<version>\` (about 4 MB, well under a

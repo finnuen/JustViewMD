@@ -29,16 +29,21 @@ the ones that are easy to get wrong.
   out to `version_generated.h`, which `src/app.rc` (the resource version),
   `src/main.cpp` (the title bar, the Options menu and the update check) and the
   target's `OUTPUT_NAME` all use.
-- **The version bumps itself.**  `build.bat` runs `tools/version.ps1`, which adds
-  one to the last number in that line before configuring.  `--keep-version`
-  rebuilds the number already there and `--version X.Y` sets it outright.
-  Bumping a release is a build, a tag and the upload of the file in `dist\`,
-  never a hand edit of the number.  (A bare `cmake --build` builds whatever
-  number the file holds; releases go through `build.bat`.)  The leading digit
-  moves only when the user asks for it.
-- The version is two numbers.  `tools/version.ps1` also accepts three, so a
+- **The version bumps itself, but only when the program changed.**  `build.bat`
+  runs `tools/bump-version.ps1`, which moves the last number in that line when
+  the content of `src\`, `assets\` or `CMakeLists.txt` differs from the
+  fingerprint in `.version-stamp` - written after the last successful build -
+  and leaves it alone otherwise.  So a README edit, a build-script edit, a
+  touched file, a fresh clone or a deleted `build\` never bumps it;
+  `--keep-version` rebuilds the number already there and `--version X.Y` sets it
+  outright, and a `--debug` build never bumps.  Bumping a release is a build, a
+  tag and the upload of the file in `dist\`, never a hand edit of the number.
+  (A bare `cmake --build` builds whatever number the file holds; releases go
+  through `build.bat`.)  The leading digit moves only when the user asks for it.
+- The version is two numbers.  `tools/bump-version.ps1` also accepts three, so a
   project that already carries a patch number keeps working, but a build here
-  bumps the minor one.
+  bumps the minor one.  `.version-stamp` is written by the build, never
+  committed, and must stay at the project root rather than in `build\`.
 - The update check reads `releases/latest` of `finnuen/JustViewMD`, so a release
   has to be published (not a draft) before the application can see it.  Release
   tags are `X.Y`, and the title is `JustViewMD vX.Y`.

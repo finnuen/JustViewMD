@@ -682,6 +682,10 @@ body { display: flex; flex-direction: column; }
 }
 .statusbar-preview { justify-content: space-between; }
 .status-item { display: inline-flex; align-items: center; gap: 4px; }
+/* The counts in the preview's bar, for the mode where the editor's own bar is
+   hidden.  Kept away from "Ready" so the two do not read as one label. */
+.status-counts { display: none; gap: 12px; margin-left: 32px; }
+.workspace.view-preview .status-counts { display: flex; align-items: center; }
 .status-file { color: var(--text); max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
 .status-file.is-dirty::after { content: "\2022"; color: var(--accent); margin-left: 6px; }
 .status-hint { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }

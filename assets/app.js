@@ -59,6 +59,13 @@
   var statusLines = document.getElementById('statusLines');
   var statusRender = document.getElementById('statusRender');
 
+  // The same numbers in the preview's status bar, shown when the editor is
+  // hidden and copied there rather than computed a second time.
+  var previewCursor = document.getElementById('previewCursor');
+  var previewWords = document.getElementById('previewWords');
+  var previewChars = document.getElementById('previewChars');
+  var previewLines = document.getElementById('previewLines');
+
   var menubarHint = document.getElementById('menubarHint');
   var menuButtons = {
     file: document.getElementById('menuFile'),
@@ -1429,6 +1436,17 @@
       }
     }
     statusCursor.textContent = 'Ln ' + line + ', Col ' + column;
+    mirrorStatusToPreview();
+  }
+
+  // The counts live in the editor's status bar, which is hidden in preview-only
+  // mode.  The preview's bar carries a copy of the same four items, so they are
+  // copied rather than computed twice.
+  function mirrorStatusToPreview() {
+    previewCursor.textContent = statusCursor.textContent;
+    previewWords.textContent = statusWords.textContent;
+    previewChars.textContent = statusChars.textContent;
+    previewLines.textContent = statusLines.textContent;
   }
 
   function updateCounts() {
@@ -4812,6 +4830,9 @@ function collapseTabs(keep) {
     var mode = state.settings.viewMode;
     workspace.classList.toggle('view-editor', mode === 'editor');
     workspace.classList.toggle('view-preview', mode === 'preview');
+    // The preview's status bar only shows them now, and the numbers are already
+    // known: copy them across on the way in.
+    mirrorStatusToPreview();
     afterResize();
     if (find.open && mode !== 'editor') {
       // Marks are skipped while the preview is hidden, so paint them on the way in.

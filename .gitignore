@@ -3,6 +3,10 @@
 build/
 dist/
 
+# The fingerprint of the sources the last successful build compiled.  It lives
+# at the root, not in build/, so a clean does not make the next build bump.
+.version-stamp
+
 # CMake and compiler leftovers
 CMakeCache.txt
 CMakeFiles/

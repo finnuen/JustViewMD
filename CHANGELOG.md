@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.21
+
+* Preview-only mode shows the document counts in its status bar, to the right of
+  *Ready*: cursor position, words, characters and lines - the same numbers the
+  editor's status bar carries in the other two modes.
+* The version now moves only when the program changed. `build.bat` runs
+  `tools/bump-version.ps1`, which compares a content fingerprint of `src\`,
+  `assets\` and `CMakeLists.txt` with the one recorded in `.version-stamp` after
+  the last successful build. A README or build-script edit, a touched file, a
+  fresh clone or a deleted `build\` folder no longer bumps it; `--keep-version`,
+  `--version` and `--debug` behave as before.
+
 ## 1.20
 
 * *Options → Show in Right-click Menu* turns the Explorer entry on and off. It is
