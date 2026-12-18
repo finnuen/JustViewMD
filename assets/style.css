@@ -74,7 +74,11 @@
   --editor-line-height: 21px;
   --editor-pad-top: 16px;
   --editor-pad-right: 16px;
-  --gutter-width: 56px;
+  /* As wide as the widest number the document needs, and no wider: the count
+     of digits comes from the page (--gutter-digits), and 1ch is one digit of
+     the editor's monospace font.  The 13px is the gap between the numbers and
+     the text, plus the border. */
+  --gutter-width: calc(var(--gutter-digits, 2) * 1ch + 13px);
 
   --statusbar-height: 26px;
   --menubar-height: 30px;
@@ -471,7 +475,9 @@ body { display: flex; flex-direction: column; }
   left: 0;
   width: var(--gutter-width);
   overflow: hidden;
-  padding-top: var(--editor-pad-top);
+  /* No top padding here: the inner strip is moved down by the editor's own top
+     padding, and padding in both places would put every number one row below
+     the line it belongs to. */
   text-align: right;
   font-family: var(--editor-font);
   font-size: var(--editor-font-size);
@@ -485,7 +491,7 @@ body { display: flex; flex-direction: column; }
 
 .gutter-inner { will-change: transform; }
 
-.gutter .ln { padding-right: 10px; }
+.gutter .ln { padding-right: 8px; }
 .gutter .ln-current { color: var(--text-muted); }
 
 /* Off-screen twin of the editor used to measure how many visual lines each
@@ -594,6 +600,10 @@ body { display: flex; flex-direction: column; }
   color: inherit;
   border-radius: 2px;
   padding: 0;
+}
+.markdown-body .selection-hit-box {
+  fill: var(--selection-hit);
+  pointer-events: none;
 }
 
 /* ==========================================================================

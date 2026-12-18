@@ -69,7 +69,10 @@ the ones that are easy to get wrong.
   written atomically.  Nothing goes in the registry: the registry is only ever
   *read* to migrate options from releases that predate the settings file.
   The session is restored on every start; there is no option for it, and the
-  `keepOpenedFiles` line older releases wrote is ignored.
+  `keepOpenedFiles` line older releases wrote is ignored.  `untitledCount` is
+  the next number in the `Untitled.md`, `Untitled_2.md`, ... series; it is
+  written as soon as a new tab takes a name, so closing a tab or restarting
+  never reuses one.
 - Unsaved buffers live in `%LOCALAPPDATA%\JustViewMD\unsaved`: one text file per
   dirty tab plus an `index.txt`, written from the snapshot the page already
   sends (every two seconds, and on tab switch, blur and hide) and again from

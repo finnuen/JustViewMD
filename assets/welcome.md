@@ -1,11 +1,8 @@
 # JustViewMD
 
-A fast, **fully offline** Markdown live preview for Windows. Start typing in the
-left pane and the right pane follows along — no servers, no telemetry, and no
-network requests at all.
+A fast, **fully offline** Markdown live preview for Windows. Start typing in the left pane and the right pane follows along — no servers, no telemetry, and no network requests at all.
 
-> This file is what you see on a fresh start. It is an unsaved document: press
-> **Ctrl+S** and JustViewMD asks you where to put it.
+> This file is what you see on a fresh start. It is an unsaved document: press **Ctrl+S** and JustViewMD asks you where to put it.
 
 ## What it renders
 
@@ -56,5 +53,4 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
 - [x] Drag a tab to move it along the strip
 - [ ] Write something of your own[^note]
 
-[^note]: Footnotes work in the offline build too — they are rendered by a small
-    extension that ships with the app.
+[^note]: Footnotes work in the offline build too — they are rendered by a small extension that ships with the app.

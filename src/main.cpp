@@ -1988,7 +1988,7 @@ void RefreshDocumentIcons() {
 // switching tabs never has to wait for a round trip.
 struct Tab {
     std::wstring path;      // empty while the document is untitled
-    // Label shown while there is no path: "Untitled.md", "Untitled-2.md", ...
+    // Label shown while there is no path: "Untitled.md", "Untitled_2.md", ...
     // Kept apart from the path so saving never renames the buffer behind the
     // user's back, and so two empty tabs never look alike in the strip.
     std::wstring untitledName;
@@ -2041,6 +2041,7 @@ struct App {
     bool shellMenu = true;             // "Open with JustViewMD" in Explorer
     std::vector<std::wstring> sessionPaths;  // files to reopen, in tab order
     std::wstring sessionActive;              // the tab that was active
+    int untitledCount = 1;             // next new-tab number; never goes back
     unsigned long long tabGeneration = 0;    // bumped by every SendTabList
     std::string settingsFileCache;     // last text written, to skip no-op writes
 
@@ -2149,6 +2150,8 @@ std::wstring g_lastDirectory;
     text += g_app.checkForUpdate ? "1" : "0";
     text += "\r\nshellMenu=";
     text += g_app.shellMenu ? "1" : "0";
+    text += "\r\nuntitledCount=";
+    text += std::to_string(g_app.untitledCount);
     text += "\r\n\r\n; The files reopened on the next start, one per line, in tab\r\n";
     text += "; order.  A file named on the command line joins them.\r\n";
     for (const std::wstring& path : g_app.sessionPaths) {
@@ -2210,6 +2213,11 @@ void ApplySettingsText(std::wstring_view text) {
         } else if (EqualsIgnoringCase(key, L"shellMenu")) {
             if (ParseBoolean(value, flag)) {
                 g_app.shellMenu = flag;
+            }
+        } else if (EqualsIgnoringCase(key, L"untitledCount")) {
+            const long count = std::wcstol(value.c_str(), nullptr, 10);
+            if (count >= 1 && count <= 1000000000L) {
+                g_app.untitledCount = static_cast<int>(count);
             }
         } else if (EqualsIgnoringCase(key, L"sessionOpen")) {
             if (!value.empty()) {
@@ -3302,14 +3310,16 @@ void FollowDocumentLink(const std::wstring& target) {
     return tab.untitledName.empty() ? std::wstring(kUntitledName) : tab.untitledName;
 }
 
-// "Untitled.md" for the first empty buffer, then "Untitled-2.md",
-// "Untitled-3.md", ...  A number is reused once its tab is gone, and names of
+// "Untitled.md" for the first empty buffer, then "Untitled_2.md",
+// "Untitled_3.md", ...  The count lives in settings.ini and only moves
+// forward, so closing a tab or restarting never brings a name back.  Names of
 // open files are skipped too so no two tabs ever read the same.
 [[nodiscard]] std::wstring NextUntitledName() {
-    for (int suffix = 1;; ++suffix) {
+    int suffix = std::max(1, g_app.untitledCount);
+    for (;;) {
         std::wstring candidate =
             suffix == 1 ? std::wstring(kUntitledName)
-                        : L"Untitled-" + std::to_wstring(suffix) + L".md";
+                        : L"Untitled_" + std::to_wstring(suffix) + L".md";
         bool taken = false;
         for (const Tab& tab : g_app.tabs) {
             const std::wstring name = TabNameOf(tab);
@@ -3321,8 +3331,13 @@ void FollowDocumentLink(const std::wstring& target) {
             }
         }
         if (!taken) {
+            // Reserve it before anything can fail or close, so the next tab
+            // carries the following number even after a crash.
+            g_app.untitledCount = suffix + 1;
+            (void)WriteSettingsFile();
             return candidate;
         }
+        ++suffix;
     }
 }
 

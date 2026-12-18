@@ -110,9 +110,10 @@ application, including its front end. Put it wherever you like and run it.
 * Several documents in one window, with `+` for a new empty tab and an `x` on
   each tab (or a middle click) to close it. Drag a tab sideways to move it
   along the strip, and that order is the one the session restores.
-* New empty tabs are numbered as they appear - `Untitled.md`, `Untitled-2.md`,
-  `Untitled-3.md` - and a number is reused once its tab is gone, so no two open
-  tabs ever share a name. Saving keeps that name as the suggested file name.
+* New empty tabs are numbered as they appear - `Untitled.md`, `Untitled_2.md`,
+  `Untitled_3.md` - and the count is kept in `settings.ini`, so closing a tab
+  or restarting never reuses a name. Saving keeps that name as the suggested
+  file name.
 * `Ctrl+Tab` and `Ctrl+Shift+Tab` cycle through the open tabs.
 * Closing the last tab opens a fresh empty one instead of quitting the
   application.
@@ -179,8 +180,8 @@ application, including its front end. Put it wherever you like and run it.
   footnotes, and callouts: a blockquote that opens with `[!NOTE]`, `[!TIP]`,
   `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` is drawn as a titled box with an
   icon, and a title written after the marker replaces the default one.
-* A single newline joins its paragraph, which is what the dialect says; a line
-  that really ends carries two trailing spaces or a `<br>`.
+* A single newline ends the line in the preview, as it does in the source: the
+  two lines sit one under the other instead of joining into one paragraph.
 * Math with KaTeX: `$inline$`, `$$display$$`, `\(inline\)`, `\[display\]`.
 * Diagrams with Mermaid, fenced as ````` ```mermaid `````.
 * Syntax highlighting with Prism for 30+ languages, and a copy button in the
@@ -242,7 +243,7 @@ application, including its front end. Put it wherever you like and run it.
 * **Start with blank** (Options menu, off by default): when there is nothing to
   reopen, the window opens on an empty `Untitled.md` instead of the welcome
   document. The tab is numbered like any other new tab, so a second blank tab
-  becomes `Untitled-2.md`. Documents from the previous run, unsaved buffers and
+  becomes `Untitled_2.md`. Documents from the previous run, unsaved buffers and
   a file named on the command line still win.
 
 **Updates**

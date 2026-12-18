@@ -60,11 +60,13 @@
   var statusRender = document.getElementById('statusRender');
 
   // The same numbers in the preview's status bar, shown when the editor is
-  // hidden and copied there rather than computed a second time.
-  var previewCursor = document.getElementById('previewCursor');
-  var previewWords = document.getElementById('previewWords');
-  var previewChars = document.getElementById('previewChars');
-  var previewLines = document.getElementById('previewLines');
+  // hidden and copied there rather than computed a second time.  The names
+  // carry `Status` so they do not shadow previewWords(), the word model the
+  // mirrored selection reads.
+  var previewStatusCursor = document.getElementById('previewCursor');
+  var previewStatusWords = document.getElementById('previewWords');
+  var previewStatusChars = document.getElementById('previewChars');
+  var previewStatusLines = document.getElementById('previewLines');
 
   var menubarHint = document.getElementById('menubarHint');
   var menuButtons = {
@@ -183,6 +185,7 @@
   var mathCache = new Map();
   var mermaidCache = new Map();
   var metrics = { counts: [], prefix: [0], lineHeight: 21, paddingTop: 16, width: 0, text: null };
+  var gutterDigits = 0;
   var footnoteState = { defs: new Map(), order: [] };
 
   // Where the reader is, as a source line instead of a pixel offset, and the
@@ -300,7 +303,9 @@
       }
       mathCache.set(key, html);
     }
-    return this.push(display ? 'D' : 'M', html);
+    var token = this.push(display ? 'D' : 'M', html);
+    this.tokens[this.tokens.length - 1].source = source;
+    return token;
   };
 
   RenderSink.prototype.pattern = function () {
@@ -492,6 +497,17 @@
   /* Token expansion                                                        */
   /* ---------------------------------------------------------------------- */
 
+  // KaTeX throws the TeX source away in its HTML output.  The source rides
+  // along on the rendered element so a selection can be traced back to its
+  // place in the editor, and the other direction can find the formula again.
+  function tagMathHtml(html, source) {
+    if (typeof html !== 'string' || html.indexOf('<span class="katex"') === -1) {
+      return html;
+    }
+    return html.replace('<span class="katex"',
+                        '<span class="katex" data-jvmd-tex="' + escapeHtml(source) + '"');
+  }
+
   function expandTokens(html, sink) {
     var pattern = sink.pattern();
 
@@ -504,13 +520,19 @@
           return whole;
         }
         var entry = sink.lookup(match[1], Number(match[3]));
-        return (entry && entry.kind === 'D') ? entry.payload : whole;
+        return (entry && entry.kind === 'D') ? tagMathHtml(entry.payload, entry.source) : whole;
       });
 
     pattern.lastIndex = 0;
     return html.replace(pattern, function (whole, kind, indexText) {
       var entry = sink.lookup(kind, Number(indexText));
-      return entry ? entry.payload : whole;
+      if (!entry) {
+        return whole;
+      }
+      if (entry.kind === 'M' || entry.kind === 'D') {
+        return tagMathHtml(entry.payload, entry.source);
+      }
+      return entry.payload;
     });
   }
 
@@ -657,9 +679,10 @@
     }
   }
 
-  function replaceMermaidBlock(pre, svg) {
+  function replaceMermaidBlock(pre, svg, diagram) {
     var wrapper = document.createElement('div');
     wrapper.className = 'mermaid-block';
+    wrapper.__jvmdDiagram = diagram;
     wrapper.innerHTML = svg;
     pre.parentNode.replaceChild(wrapper, pre);
   }
@@ -687,7 +710,7 @@
         var diagram = code.textContent || '';
         var key = diagram.trim();
         if (mermaidCache.has(key)) {
-          replaceMermaidBlock(pre, mermaidCache.get(key));
+          replaceMermaidBlock(pre, mermaidCache.get(key), diagram);
           return;
         }
         var identifier = 'jvmd-mermaid-' + (++mermaidIdCounter);
@@ -700,7 +723,7 @@
           }
           mermaidCache.set(key, result.svg);
           if (pre.parentNode) {
-            replaceMermaidBlock(pre, result.svg);
+            replaceMermaidBlock(pre, result.svg, diagram);
           }
         }).catch(function (error) {
           if (generation !== mermaidGeneration) {
@@ -1364,6 +1387,16 @@
 
   function renderGutter() {
     computeMetrics();
+    // The strip is only as wide as the widest number it will show, so a short
+    // document does not begin with a blank column.  Widening it moves the
+    // editor's left padding, which moves where its text wraps, so the metrics
+    // are taken again - once, when the line count crosses a power of ten.
+    var digits = String(metrics.counts.length).length;
+    if (digits !== gutterDigits) {
+      gutterDigits = digits;
+      document.documentElement.style.setProperty('--gutter-digits', String(digits));
+      computeMetrics();
+    }
     var counts = metrics.counts;
     if (!counts.length) {
       gutterInner.innerHTML = '';
@@ -1443,10 +1476,10 @@
   // mode.  The preview's bar carries a copy of the same four items, so they are
   // copied rather than computed twice.
   function mirrorStatusToPreview() {
-    previewCursor.textContent = statusCursor.textContent;
-    previewWords.textContent = statusWords.textContent;
-    previewChars.textContent = statusChars.textContent;
-    previewLines.textContent = statusLines.textContent;
+    previewStatusCursor.textContent = statusCursor.textContent;
+    previewStatusWords.textContent = statusWords.textContent;
+    previewStatusChars.textContent = statusChars.textContent;
+    previewStatusLines.textContent = statusLines.textContent;
   }
 
   function updateCounts() {
@@ -3511,8 +3544,9 @@ function collapseTabs(keep) {
   // A selection made in the editor is painted where the same words sit in the
   // rendered document, so a phrase can be found in the preview without leaving
   // the source.  The rendered text is not the source text - markers, link
-  // targets and tags are gone, and a paragraph's line breaks are spaces - so
-  // both sides are reduced to their words and matched word for word.
+  // targets and tags are gone, and a paragraph's line breaks are not spaces in
+  // the rendered text - so both sides are reduced to their words and matched
+  // word for word.
   //
   // The same words can occur many times, and the selection knows the source
   // line it starts on: the candidate nearest that line wins, which is what
@@ -3520,22 +3554,17 @@ function collapseTabs(keep) {
 
   var SELECTION_MATCH_CHARS = 1200;   // a longer selection is not a locator
   var SELECTION_MATCH_WORDS = 150;
-  var SELECTION_MATCH_RUNS = 400;     // candidates looked at before giving up
   var SELECTION_EDGE_PUNCTUATION =
     '.,;:!?\'"`\u201c\u201d\u2018\u2019\u00ab\u00bb()[]{}<>*_~#|\\/-+=&@$%^\u2026\u2014\u2013';
 
   var previewSelectionHits = [];
+  var previewSelectionBoxes = [];
   var previewSelectionTimer = 0;
   var previewDragging = false;   // a drag out of the preview is not a selection
+  var SVG_NS = 'http://www.w3.org/2000/svg';
 
   function isSelectionPunctuation(character) {
     return SELECTION_EDGE_PUNCTUATION.indexOf(character) !== -1;
-  }
-
-  // A character a word can be made of, used to tell whether a selection begins
-  // or ends in the middle of one.
-  function isSelectionWordCharacter(character) {
-    return Boolean(character) && !/\s/.test(character) && !isSelectionPunctuation(character);
   }
 
   // Cuts a run of non-space text down to the word inside it: "**bold**" and
@@ -3554,25 +3583,6 @@ function collapseTabs(keep) {
     return to > from ? { from: from, to: to, text: piece.slice(from, to) } : null;
   }
 
-  function trimSelectionWord(piece) {
-    var word = wordWithin(piece);
-    return word ? word.text : '';
-  }
-
-  // The whole word an offset sits in or next to, so a selection that begins in
-  // the middle of one can still be counted as that word and not its tail.
-  function wordAround(text, offset) {
-    var from = offset;
-    var to = offset;
-    while (from > 0 && !/\s/.test(text.charAt(from - 1))) {
-      --from;
-    }
-    while (to < text.length && !/\s/.test(text.charAt(to))) {
-      ++to;
-    }
-    return trimSelectionWord(text.slice(from, to));
-  }
-
   // The words a selection covers, taken from the file's own word model so that
   // markup never becomes text: a selection that includes a link's brackets, an
   // image, or a tag in a code span reads the same as the page.  A selection that
@@ -3581,7 +3591,8 @@ function collapseTabs(keep) {
   // the word holding it.
   function selectionQuery(source, start, end) {
     var words = sourceWordModel(source);
-    var query = { words: [], openStart: false, openEnd: false, inside: null };
+    var query = { words: [], openStart: false, openEnd: false,
+                  inside: null, lastInside: null };
     for (var index = 0; index < words.length; ++index) {
       var word = words[index];
       if (word.end <= start || word.start >= end) {
@@ -3604,6 +3615,7 @@ function collapseTabs(keep) {
         query.inside = word.lower;  // the word the selection sits in, if inside
       }
       query.words.push(part);
+      query.lastInside = word.lower;
       if (word.end > end) {
         query.openEnd = true;
       }
@@ -3618,9 +3630,57 @@ function collapseTabs(keep) {
 
   function sourceWordModel(source) {
     if (sourceWordCache.text !== source) {
-      sourceWordCache = { text: source, words: sourceWords(blankBlockMarkup(source)) };
+      sourceWordCache = { text: source, words: sourceWords(blankBlockMarkup(blankDrawnSource(source))) };
     }
     return sourceWordCache.words;
+  }
+
+  // Content the preview draws rather than shows as words - a Mermaid diagram
+  // and a KaTeX formula - is left out of the preview's word model, so the
+  // source's leaves it out too.  A selection that crosses one still reads as
+  // its prose words.  Blanking keeps every other offset in place.
+  function blankDrawnSource(source) {
+    var characters = source.split('');
+    var spans = mathSourceSpans(source);
+    for (var index = 0; index < spans.length; ++index) {
+      for (var place = spans[index].start; place < spans[index].end; ++place) {
+        characters[place] = ' ';
+      }
+    }
+    var blocks = fencedBlocks(source);
+    for (var block = 0; block < blocks.length; ++block) {
+      var fences = blocks[block].fences;
+      if (mermaidFenceLanguage(source.slice(fences[0].from, fences[0].to)) !== 'mermaid') {
+        continue;
+      }
+      for (var fence = 0; fence < fences.length; ++fence) {
+        for (var at = fences[fence].from; at < fences[fence].to; ++at) {
+          characters[at] = ' ';
+        }
+      }
+      for (var spot = blocks[block].content.from; spot < blocks[block].content.to; ++spot) {
+        characters[spot] = ' ';
+      }
+    }
+    return characters.join('');
+  }
+
+  // The whole word the source selection starts in or next to.  The raw token
+  // around an offset is not that word: a link label is followed by its target
+  // with no space, and a tag can sit inside a word.
+  function sourceSelectionWord(source, offset, fallback) {
+    var words = sourceWordModel(source);
+    for (var index = 0; index < words.length; ++index) {
+      var word = words[index];
+      if (word.end <= offset) {
+        continue;
+      }
+      if (word.start <= offset) {
+        return word.lower;
+      }
+      break;
+    }
+    return String(fallback || '').toLowerCase();
   }
 
   // Walks the text the preview actually shows, in reading order.  A node that
@@ -3701,11 +3761,14 @@ function collapseTabs(keep) {
     }
   }
 
-  // The node and offset an offset of the block's text sits at.
-  function previewPlace(run, offset) {
+  // The node and offset an offset of the block's text sits at.  A word's start
+  // at a node boundary belongs to the node the next character is in; its end
+  // belongs to the node the last character was in, before the closing tags.
+  function previewPlace(run, offset, endPoint) {
     for (var index = 0; index < run.segments.length; ++index) {
       var segment = run.segments[index];
-      if (offset < segment.from + segment.length) {
+      var limit = segment.from + segment.length;
+      if (endPoint ? offset <= limit : offset < limit) {
         return { node: segment.node, offset: offset - segment.from };
       }
     }
@@ -3728,7 +3791,26 @@ function collapseTabs(keep) {
           continue;
         }
         var start = previewPlace(run, piece.index + word.from);
-        var end = previewPlace(run, piece.index + word.to);
+        var end = previewPlace(run, piece.index + word.to, true);
+        // A word cut by inline markup spans text nodes; its parts say which
+        // node holds each stretch so a partial edge can be placed exactly.  A
+        // word inside one node needs none of that.
+        var parts = null;
+        if (start.node !== end.node) {
+          var from = piece.index + word.from;
+          var to = piece.index + word.to;
+          parts = [];
+          for (var part = 0; part < run.segments.length; ++part) {
+            var segment = run.segments[part];
+            var partFrom = Math.max(from, segment.from);
+            var partTo = Math.min(to, segment.from + segment.length);
+            if (partTo > partFrom) {
+              parts.push({ node: segment.node,
+                           from: partFrom - segment.from,
+                           to: partTo - segment.from });
+            }
+          }
+        }
         words.push({
           text: word.text,
           lower: word.text.toLowerCase(),
@@ -3736,7 +3818,8 @@ function collapseTabs(keep) {
           start: start.offset,
           endNode: end.node,
           endOffset: end.offset,
-          length: word.text.length
+          length: word.text.length,
+          parts: parts
         });
       }
     }
@@ -3763,19 +3846,24 @@ function collapseTabs(keep) {
 
   // Runs of preview words that spell the query.  Exact case is tried first, so
   // a name written with capitals is not moved to a lower-case lookalike.
-  // `inside` is the whole word a selection that starts and stops inside one
-  // sits in: without it "ettin" out of "settings.ini" would also match
-  // "settings", and the first of those in the file would be picked.
-  function selectionRuns(words, query, ignoreCase, openStart, openEnd, inside) {
+  // `inside` and `lastInside` are the whole words holding a selection that
+  // begins or ends inside a word: a fragment alone would also match a shorter
+  // lookalike - "se" out of "Use" also fits "house" - so the full word is
+  // required at that edge too.
+  function selectionRuns(words, query, ignoreCase, openStart, openEnd,
+                         inside, lastInside) {
     var runs = [];
     if (!query.length) {
       return runs;
     }
     var last = words.length - query.length;
     for (var index = 0; index <= last; ++index) {
-      if (openStart && openEnd && inside && query.length === 1 &&
-          words[index].lower !== inside) {
-        continue;  // the whole word is known, so a lookalike fragment is not it
+      if (openStart && inside && words[index].lower !== inside) {
+        continue;
+      }
+      if (openEnd && lastInside &&
+          words[index + query.length - 1].lower !== lastInside) {
+        continue;
       }
       var from = -1;
       var to = -1;
@@ -3798,9 +3886,6 @@ function collapseTabs(keep) {
       }
       if (matched) {
         runs.push({ start: index, end: index + query.length, from: from, to: to });
-        if (runs.length >= SELECTION_MATCH_RUNS) {
-          break;
-        }
       }
     }
     return runs;
@@ -3848,8 +3933,17 @@ function collapseTabs(keep) {
   function ordinalRun(runs, wanted, words, prefix) {
     var best = runs[0];
     var nearest = Infinity;
+    var scanned = 0;
+    var seen = 0;
     for (var index = 0; index < runs.length; ++index) {
-      var distance = Math.abs(occurrencesBefore(words, runs[index].start, prefix) - wanted);
+      var start = runs[index].start;
+      while (scanned < start) {
+        if (words[scanned].lower.lastIndexOf(prefix, 0) === 0) {
+          ++seen;
+        }
+        ++scanned;
+      }
+      var distance = Math.abs(seen - wanted);
       if (distance < nearest) {
         nearest = distance;
         best = runs[index];
@@ -3866,20 +3960,27 @@ function collapseTabs(keep) {
       return runs[0];
     }
     ensureAnchors();
+    var wanted = sourceMatchesBefore(source, offset, prefix);
     // The block the selection starts in is the strongest hint there is: the
-    // same word elsewhere in the document is not a candidate at all.
+    // same word elsewhere in the document is not a candidate at all.  The
+    // word can still occur more than once in that block, so the source count
+    // picks the matching one among the runs there.
     var block = previewBlockForLine(line);
     if (block) {
+      var inBlock = [];
       for (var index = 0; index < runs.length; ++index) {
         if (block.contains(words[runs[index].start].node)) {
-          return runs[index];
+          inBlock.push(runs[index]);
         }
+      }
+      if (inBlock.length) {
+        return ordinalRun(inBlock, wanted, words, prefix);
       }
     }
     var anchor = previewTopForLine(line);
     if (anchor === null) {
       // No block table either, so the source's own count decides.
-      return ordinalRun(runs, sourceMatchesBefore(source, offset, prefix), words, prefix);
+      return ordinalRun(runs, wanted, words, prefix);
     }
     var best = runs[0];
     var distance = Infinity;
@@ -3918,42 +4019,1225 @@ function collapseTabs(keep) {
     previewSelectionHits.push(mark);
   }
 
-  // Paints a run of preview words.  The words of one phrase can be split over
-  // several nodes by inline markup, and a word itself can be cut in two by a
-  // highlighting span, so the nodes between the first and the last are taken
-  // whole, with only the ends cut to the words themselves.
+  // Text inside a rendered diagram is SVG, so the highlight is a tspan and the
+  // background is an SVG rect drawn just behind the label.  CSS backgrounds do
+  // not paint on SVG text, and the rect has to be in the label's coordinate
+  // system so it moves and scales with the drawing.
+  function addSvgSelectionBox(hit) {
+    var textNode = hit.parentNode;
+    while (textNode && textNode.nodeName.toLowerCase() !== 'text') {
+      textNode = textNode.parentNode;
+    }
+    if (!textNode || !textNode.parentNode || !textNode.ownerSVGElement) {
+      return;
+    }
+    var parent = textNode.parentNode;
+    var root = textNode.ownerSVGElement;
+    var matrix = parent.getScreenCTM && parent.getScreenCTM();
+    if (!matrix || !matrix.inverse) {
+      return;
+    }
+    var bounds = hit.getBoundingClientRect();
+    if (!bounds || (!bounds.width && !bounds.height)) {
+      return;
+    }
+    var inverse = matrix.inverse();
+    try {
+      var topLeft = root.createSVGPoint();
+      topLeft.x = bounds.left - 1;
+      topLeft.y = bounds.top - 1;
+      topLeft = topLeft.matrixTransform(inverse);
+      var bottomRight = root.createSVGPoint();
+      bottomRight.x = bounds.right + 1;
+      bottomRight.y = bounds.bottom + 1;
+      bottomRight = bottomRight.matrixTransform(inverse);
+      var box = document.createElementNS(SVG_NS, 'rect');
+      box.setAttribute('class', 'selection-hit-box');
+      box.setAttribute('x', String(Math.min(topLeft.x, bottomRight.x)));
+      box.setAttribute('y', String(Math.min(topLeft.y, bottomRight.y)));
+      box.setAttribute('width', String(Math.abs(bottomRight.x - topLeft.x)));
+      box.setAttribute('height', String(Math.abs(bottomRight.y - topLeft.y)));
+      box.setAttribute('rx', '2');
+      parent.insertBefore(box, textNode);
+      previewSelectionBoxes.push(box);
+    } catch (error) {
+      /* no geometry: the text still stays selected in the editor */
+    }
+  }
+
+  function wrapSvgSelectionNode(node, from, to) {
+    var text = node.nodeValue || '';
+    from = clamp(from, 0, text.length);
+    to = clamp(to, from, text.length);
+    if (to <= from || !node.parentNode) {
+      return;
+    }
+    var middle = node.splitText(from);
+    if (to - from < middle.nodeValue.length) {
+      middle.splitText(to - from);
+    }
+    var hit = document.createElementNS(SVG_NS, 'tspan');
+    hit.setAttribute('class', 'selection-hit');
+    middle.parentNode.replaceChild(hit, middle);
+    hit.appendChild(middle);
+    previewSelectionHits.push(hit);
+    addSvgSelectionBox(hit);
+  }
+
+  /* --- selections inside rendered diagrams ------------------------------- */
+
+  // Mermaid turns the fence into SVG, where the label text is no longer the
+  // diagram source: "C{math?}" on the page is just "math?".  These helpers keep
+  // the two in step by remembering each rendered label row's place in the
+  // fence.  A label that appears in the source verbatim - the usual case, even
+  // with quoting, emphasis or brackets around it - maps offset for offset.
+
+  function mermaidFenceLanguage(line) {
+    var match = /^ {0,3}(?:`{3,}|~{3,})[ \t]*([^\s`]*)/.exec(line || '');
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  function boundaryTextOccurrences(text, needle, boundary) {
+    var found = [];
+    if (!needle) {
+      return found;
+    }
+    var at = 0;
+    while ((at = text.indexOf(needle, at)) !== -1) {
+      if (!boundary ||
+          (!/[A-Za-z0-9_]/.test(text.charAt(at - 1)) &&
+           !/[A-Za-z0-9_]/.test(text.charAt(at + needle.length)))) {
+        found.push({ index: at, length: needle.length });
+      }
+      at += Math.max(1, needle.length);
+    }
+    return found;
+  }
+
+  function mermaidBlockRange(block) {
+    var source = editor.value;
+    var lines = linesForPreviewBlocks(block, block);
+    if (lines.exact) {
+      var starts = lineStarts(source);
+      var from = lines.from < starts.length ? starts[lines.from] : source.length;
+      var to = lines.to + 1 < starts.length ? starts[lines.to + 1] : source.length;
+      var slice = source.slice(from, to);
+      var blocks = fencedBlocks(slice);
+      for (var index = 0; index < blocks.length; ++index) {
+        var fenceLine = slice.slice(blocks[index].fences[0].from, blocks[index].fences[0].to);
+        if (mermaidFenceLanguage(fenceLine) === 'mermaid') {
+          var contentFrom = blocks[index].content.from;
+          var contentTo = blocks[index].content.to;
+          return { start: from + contentFrom, end: from + contentTo,
+                   text: source.slice(from + contentFrom, from + contentTo) };
+        }
+      }
+    }
+    var wanted = String(block.__jvmdDiagram || '').trim();
+    if (!wanted) {
+      return null;
+    }
+    var rendered = markdown.querySelectorAll('.mermaid-block');
+    var ordinal = 0;
+    for (var found = 0; found < rendered.length; ++found) {
+      if (String(rendered[found].__jvmdDiagram || '').trim() !== wanted) {
+        continue;
+      }
+      if (rendered[found] === block) {
+        break;
+      }
+      ++ordinal;
+    }
+    var fences = fencedBlocks(source);
+    var seen = 0;
+    for (var f = 0; f < fences.length; ++f) {
+      var line = source.slice(fences[f].fences[0].from, fences[f].fences[0].to);
+      if (mermaidFenceLanguage(line) !== 'mermaid') {
+        continue;
+      }
+      var text = source.slice(fences[f].content.from, fences[f].content.to);
+      if (text.trim() !== wanted) {
+        continue;
+      }
+      if (seen === ordinal) {
+        return { start: fences[f].content.from, end: fences[f].content.to, text: text };
+      }
+      ++seen;
+    }
+    return null;
+  }
+
+  function renderedMermaidForFence(source, fence) {
+    var blocks = markdown.querySelectorAll('.mermaid-block');
+    var index;
+    for (index = 0; index < blocks.length; ++index) {
+      var range = mermaidBlockRange(blocks[index]);
+      if (range && range.start === fence.content.from && range.end === fence.content.to) {
+        return { block: blocks[index], range: range };
+      }
+    }
+    var wanted = source.slice(fence.content.from, fence.content.to).trim();
+    var ordinal = 0;
+    var before = true;
+    var fences = fencedBlocks(source);
+    for (index = 0; index < fences.length; ++index) {
+      var line = source.slice(fences[index].fences[0].from, fences[index].fences[0].to);
+      if (mermaidFenceLanguage(line) !== 'mermaid') {
+        continue;
+      }
+      var text = source.slice(fences[index].content.from, fences[index].content.to);
+      if (text.trim() !== wanted) {
+        continue;
+      }
+      if (fences[index].content.from === fence.content.from &&
+          fences[index].content.to === fence.content.to) {
+        before = false;
+      } else if (before) {
+        ++ordinal;
+      }
+    }
+    var seen = 0;
+    for (index = 0; index < blocks.length; ++index) {
+      if (String(blocks[index].__jvmdDiagram || '').trim() !== wanted) {
+        continue;
+      }
+      if (seen === ordinal) {
+        var fallback = mermaidBlockRange(blocks[index]);
+        return {
+          block: blocks[index],
+          range: fallback || {
+            start: fence.content.from,
+            end: fence.content.to,
+            text: source.slice(fence.content.from, fence.content.to)
+          }
+        };
+      }
+      ++seen;
+    }
+    return null;
+  }
+
+  function collectMermaidUnits(block, content) {
+    var units = [];
+    var svg = block.querySelector('svg');
+    if (!svg || typeof content !== 'string') {
+      return units;
+    }
+    var texts = svg.querySelectorAll('text');
+    for (var t = 0; t < texts.length; ++t) {
+      var rows = texts[t].querySelectorAll('tspan.row');
+      if (!rows.length) {
+        rows = [texts[t]];
+      }
+      for (var r = 0; r < rows.length; ++r) {
+        var row = rows[r];
+        var parts = [];
+        var display = '';
+        var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, null);
+        var node;
+        while ((node = walker.nextNode())) {
+          var value = node.nodeValue || '';
+          if (!value) {
+            continue;
+          }
+          parts.push({ node: node, from: display.length });
+          display += value;
+        }
+        var first = display.search(/\S/);
+        if (first < 0) {
+          continue;
+        }
+        var last = display.length;
+        while (last > first && /\s/.test(display.charAt(last - 1))) {
+          --last;
+        }
+        units.push({
+          row: row,
+          text: display.slice(first, last),
+          display: display,
+          lead: first,
+          textNodes: parts,
+          sourceStart: -1,
+          sourceEnd: -1
+        });
+      }
+    }
+    // A shorter label ("Use") can sit inside a longer one ("Other Use").  The
+    // longer labels claim their places first, so the short one takes the next
+    // free place instead of the word inside its neighbour.
+    var groups = Object.create(null);
+    var order = [];
+    for (var index = 0; index < units.length; ++index) {
+      var key = units[index].text;
+      if (!groups[key]) {
+        groups[key] = [];
+        order.push(key);
+      }
+      groups[key].push(units[index]);
+    }
+    order.sort(function (a, b) {
+      return b.length - a.length;
+    });
+    var claimed = [];
+    for (var groupIndex = 0; groupIndex < order.length; ++groupIndex) {
+      var label = order[groupIndex];
+      var members = groups[label];
+      var occurrences = boundaryTextOccurrences(content, label, true);
+      if (!occurrences.length) {
+        occurrences = boundaryTextOccurrences(content, label, false);
+      }
+      var available = [];
+      for (var occurrence = 0; occurrence < occurrences.length; ++occurrence) {
+        var candidate = occurrences[occurrence];
+        var taken = false;
+        for (var claim = 0; claim < claimed.length; ++claim) {
+          if (candidate.index >= claimed[claim].start &&
+              candidate.index + candidate.length <= claimed[claim].end) {
+            taken = true;
+            break;
+          }
+        }
+        if (!taken) {
+          available.push(candidate);
+        }
+      }
+      for (var member = 0; member < members.length; ++member) {
+        var place = available[member];
+        if (!place) {
+          continue;
+        }
+        members[member].sourceStart = place.index;
+        members[member].sourceEnd = place.index + place.length;
+        claimed.push({ start: place.index, end: place.index + place.length });
+      }
+    }
+    return units.filter(function (unit) {
+      return unit.sourceStart >= 0;
+    });
+  }
+
+  function mermaidDisplayOffset(unit, node, offset) {
+    if (node.nodeType === 3) {
+      for (var index = 0; index < unit.textNodes.length; ++index) {
+        var part = unit.textNodes[index];
+        if (part.node === node) {
+          return part.from + clamp(offset, 0, node.nodeValue.length);
+        }
+      }
+    }
+    try {
+      var range = document.createRange();
+      range.setStart(unit.row, 0);
+      range.setEnd(node, offset);
+      return clamp(range.toString().length, 0, unit.display.length);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function mermaidUnitAtPoint(units, node, offset) {
+    for (var index = 0; index < units.length; ++index) {
+      var unit = units[index];
+      if (node === unit.row || unit.row.contains(node)) {
+        var here = mermaidDisplayOffset(unit, node, offset);
+        if (here !== null) {
+          return { unit: unit, offset: here };
+        }
+      }
+    }
+    for (var second = 0; second < units.length; ++second) {
+      var span = units[second].textNodes;
+      if (!span.length) {
+        continue;
+      }
+      var firstPart = span[0];
+      var lastPart = span[span.length - 1];
+      if (comparePreviewPoints(node, offset, firstPart.node, 0) >= 0 &&
+          comparePreviewPoints(node, offset, lastPart.node,
+                               lastPart.node.nodeValue.length) <= 0) {
+        var at = mermaidDisplayOffset(units[second], node, offset);
+        if (at !== null) {
+          return { unit: units[second], offset: at };
+        }
+      }
+    }
+    return null;
+  }
+
+  function mermaidSelectionSource(range, block) {
+    var blockRange = mermaidBlockRange(block);
+    if (!blockRange) {
+      return null;
+    }
+    var units = collectMermaidUnits(block, blockRange.text);
+    if (!units.length) {
+      return null;
+    }
+    var start = mermaidUnitAtPoint(units, range.startContainer, range.startOffset);
+    var end = mermaidUnitAtPoint(units, range.endContainer, range.endOffset);
+    if (!start || !end) {
+      return null;
+    }
+    var startOffset = clamp(start.offset - start.unit.lead,
+                            0, start.unit.text.length);
+    var endOffset = clamp(end.offset - end.unit.lead,
+                          0, end.unit.text.length);
+    var startSource = blockRange.start + start.unit.sourceStart + startOffset;
+    var endSource = blockRange.start + end.unit.sourceStart + endOffset;
+    if (endSource < startSource) {
+      return null;
+    }
+    return { start: startSource, end: endSource };
+  }
+
+  function paintMermaidUnitRange(unit, from, to) {
+    if (to <= from) {
+      return;
+    }
+    for (var index = 0; index < unit.textNodes.length; ++index) {
+      var part = unit.textNodes[index];
+      var length = part.node.nodeValue.length;
+      var start = Math.max(from, part.from) - part.from;
+      var end = Math.min(to, part.from + length) - part.from;
+      if (end > start) {
+        wrapSvgSelectionNode(part.node, start, end);
+      }
+    }
+  }
+
+  function paintMermaidSelection(source, start, end) {
+    var fences = fencedBlocks(source);
+    var touched = false;
+    for (var index = 0; index < fences.length; ++index) {
+      var fenceLine = source.slice(fences[index].fences[0].from,
+                                   fences[index].fences[0].to);
+      if (mermaidFenceLanguage(fenceLine) !== 'mermaid') {
+        continue;
+      }
+      var from = Math.max(start, fences[index].content.from);
+      var to = Math.min(end, fences[index].content.to);
+      if (from >= to) {
+        continue;
+      }
+      touched = true;
+      var target = renderedMermaidForFence(source, fences[index]);
+      if (!target) {
+        continue;
+      }
+      var units = collectMermaidUnits(target.block, target.range.text);
+      var selectedFrom = from - target.range.start;
+      var selectedTo = to - target.range.start;
+      for (var unitIndex = 0; unitIndex < units.length; ++unitIndex) {
+        var unit = units[unitIndex];
+        var a = Math.max(selectedFrom, unit.sourceStart);
+        var b = Math.min(selectedTo, unit.sourceEnd);
+        if (a >= b) {
+          continue;
+        }
+        paintMermaidUnitRange(unit,
+                              unit.lead + (a - unit.sourceStart),
+                              unit.lead + (b - unit.sourceStart));
+      }
+    }
+    return touched;
+  }
+
+  /* --- selections inside rendered math ------------------------------------ */
+
+  // KaTeX draws a formula from many small spans and drops the TeX it came
+  // from, so a selection inside the drawing has no prose to match against.
+  // Each rendered teX element carries its source (tagMathHtml above); the
+  // helpers here line its visible characters up with the source positions
+  // that produced them.  Commands become their visible symbol, grouping
+  // characters and super/subscript marks are skipped, and the few commands
+  // that only affect layout (fraction, sqrt, text) are left to their
+  // arguments.  A fragment that cannot be matched falls back to the whole
+  // formula, which is still the exact place in the editor.
+
+  var MATH_COMMAND_TEXT = {
+    // Greek letters
+    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε',
+    varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ',
+    iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ',
+    omicron: 'ο', pi: 'π', varpi: 'ϖ', rho: 'ρ', varrho: 'ϱ',
+    sigma: 'σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ', phi: 'φ',
+    varphi: 'ϕ', chi: 'χ', psi: 'ψ', omega: 'ω',
+    Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
+    Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+    // Operators and relations
+    pm: '±', mp: '∓', times: '×', div: '÷', cdot: '⋅', ast: '∗',
+    star: '⋆', circ: '∘', bullet: '∙', cap: '∩', cup: '∪',
+    uplus: '⊎', sqcap: '⊓', sqcup: '⊔', vee: '∨', wedge: '∧',
+    setminus: '∖', wr: '≀', diamond: '⋄', oplus: '⊕', ominus: '⊖',
+    otimes: '⊗', oslash: '⊘', odot: '⊙', bigcirc: '◯', dagger: '†',
+    ddagger: '‡', amalg: '⨿', le: '≤', leq: '≤', ge: '≥', geq: '≥',
+    ne: '≠', neq: '≠', equiv: '≡', sim: '∼', simeq: '≃', approx: '≈',
+    cong: '≅', propto: '∝', in: '∈', ni: '∋', notin: '∉', subset: '⊂',
+    supset: '⊃', subseteq: '⊆', supseteq: '⊇', mid: '∣', parallel: '∥',
+    lt: '<', gt: '>',
+    perp: '⊥', models: '⊨', vdash: '⊢', dashv: '⊣', bowtie: '⋈',
+    smile: '⌣', frown: '⌢', asymp: '≍', doteq: '≐', ll: '≪', gg: '≫',
+    prec: '≺', succ: '≻', preceq: '⪯', succeq: '⪰',
+    // Arrows
+    leftarrow: '←', gets: '←', rightarrow: '→', to: '→',
+    leftrightarrow: '↔', Leftarrow: '⇐', Rightarrow: '⇒',
+    Leftrightarrow: '⇔', mapsto: '↦', longleftarrow: '⟵',
+    longrightarrow: '⟶', longleftrightarrow: '⟷', Longleftarrow: '⟸',
+    Longrightarrow: '⟹', Longleftrightarrow: '⟺', uparrow: '↑',
+    downarrow: '↓', updownarrow: '↕', Uparrow: '⇑', Downarrow: '⇓',
+    Updownarrow: '⇕', nearrow: '↗', searrow: '↘', swarrow: '↙',
+    nwarrow: '↖', hookleftarrow: '↩', hookrightarrow: '↪',
+    rightharpoonup: '⇀', rightharpoondown: '⇁', leftharpoonup: '↼',
+    leftharpoondown: '↽', rightleftharpoons: '⇌',
+    // Miscellany and delimiters
+    int: '∫', sum: '∑', prod: '∏', coprod: '∐', oint: '∮', iint: '∬',
+    iiint: '∭', bigcup: '⋃', bigcap: '⋂', bigvee: '⋁', bigwedge: '⋀',
+    bigoplus: '⨁', bigotimes: '⨂', bigodot: '⨀', biguplus: '⨄',
+    bigsqcup: '⨆', infty: '∞', partial: '∂', nabla: '∇', forall: '∀', exists: '∃',
+    nexists: '∄', emptyset: '∅', varnothing: '∅', neg: '¬', lnot: '¬',
+    land: '∧', lor: '∨', ell: 'ℓ', hbar: 'ℏ', imath: 'ı', jmath: 'ȷ',
+    Re: 'ℜ', Im: 'ℑ', aleph: 'ℵ', wp: '℘', prime: '′', dprime: '″',
+    backprime: '‵', angle: '∠', measuredangle: '∡', triangle: '△',
+    square: '□', Box: '□', Diamond: '◇', checkmark: '✓', clubsuit: '♣',
+    diamondsuit: '♦', heartsuit: '♥', spadesuit: '♠', flat: '♭',
+    natural: '♮', sharp: '♯', top: '⊤', bot: '⊥', therefore: '∴',
+    because: '∵', dots: '…', ldots: '…', cdots: '⋯', vdots: '⋮',
+    ddots: '⋱', langle: '⟨', rangle: '⟩', lfloor: '⌊', rfloor: '⌋',
+    lceil: '⌈', rceil: '⌉', vert: '|', Vert: '‖', lvert: '|', rvert: '|',
+    lVert: '‖', rVert: '‖', colon: ':', backslash: '\\',
+    lbrack: '[', rbrack: ']', lbrace: '{', rbrace: '}',
+    // Operator names
+    sin: 'sin', cos: 'cos', tan: 'tan', cot: 'cot', sec: 'sec',
+    csc: 'csc', arcsin: 'arcsin', arccos: 'arccos', arctan: 'arctan',
+    sinh: 'sinh', cosh: 'cosh', tanh: 'tanh', coth: 'coth', log: 'log',
+    ln: 'ln', lg: 'lg', exp: 'exp', lim: 'lim', limsup: 'lim sup',
+    liminf: 'lim inf', sup: 'sup', inf: 'inf', max: 'max', min: 'min',
+    det: 'det', gcd: 'gcd', arg: 'arg', deg: 'deg', dim: 'dim',
+    hom: 'hom', ker: 'ker', Pr: 'Pr', mod: 'mod', bmod: 'mod'
+  };
+
+  var MATH_CONTROL_TEXT = {
+    '%': '%', '$': '$', '&': '&', '#': '#', '_': '_', '{': '{', '}': '}',
+    '|': '‖', ' ': ' ', '~': '~', '^': '^'
+  };
+
+  // The character a KaTeX text node shows for a source character.  Some
+  // symbols are drawn in their typographic form (minus, prime, space) rather
+  // than the byte the writer typed.
+  function mathCharKey(ch) {
+    if (!ch) {
+      return null;
+    }
+    if (ch === '\u200b' || ch === '\u200c' || ch === '\u200d' ||
+        ch === '\u2061' || ch === '\u2062' || ch === '\u2063' ||
+        ch === '\u2064' || ch === '\ufeff') {
+      return null;
+    }
+    if (/\s/.test(ch)) {
+      return ' ';
+    }
+    if (ch === '\u2212' || ch === '\u2013' || ch === '\u2014') {
+      return '-';
+    }
+    if (ch === '\u2032' || ch === '\u02b9' || ch === '\u2019') {
+      return "'";
+    }
+    if (ch === '\u2033') {
+      return '"';
+    }
+    if (ch === '\u2217') {
+      return '*';
+    }
+    if (ch === '\u2223') {
+      return '|';
+    }
+    if (ch === '\u2016') {
+      return '\u2225';
+    }
+    return ch;
+  }
+
+  // Commands whose braced argument is configuration rather than something the
+  // reader sees.  Skipping the argument keeps those letters out of the
+  // visible-to-source alignment, so a formula with an environment name does
+  // not claim the first "a" of \begin{aligned} for a real "a" in the formula.
+  var MATH_SKIP_ARG_COUNT = {
+    color: 1, textcolor: 1, href: 1, label: 1, require: 1,
+    kern: 1, hspace: 1, vspace: 1, rule: 2,
+    phantom: 1, hphantom: 1, vphantom: 1
+  };
+
+  var MATH_TEXT_COMMANDS = {
+    text: true, textrm: true, textbf: true, textit: true, texttt: true,
+    textsf: true, textnormal: true, textup: true, textmd: true,
+    emph: true, mbox: true, hbox: true
+  };
+
+  // The content range of a braced TeX group at or after pos, or null when the
+  // next thing is not a group.  Nested braces and escapes are walked so the
+  // end is the matching close brace.
+  function readTexGroup(text, pos) {
+    var index = pos;
+    while (index < text.length && /\s/.test(text.charAt(index))) {
+      ++index;
+    }
+    if (text.charAt(index) !== '{') {
+      return null;
+    }
+    var contentStart = index + 1;
+    var depth = 0;
+    for (; index < text.length; ++index) {
+      var ch = text.charAt(index);
+      if (ch === '\\') {
+        ++index;
+        continue;
+      }
+      if (ch === '{') {
+        ++depth;
+      } else if (ch === '}') {
+        --depth;
+        if (depth === 0) {
+          return { contentStart: contentStart, contentEnd: index, end: index + 1 };
+        }
+      }
+    }
+    return null;
+  }
+
+  // The visible characters a TeX expression can produce, in source order.
+  // Every entry remembers the source range it came from.  Ordinary math
+  // whitespace is not a candidate because KaTeX drops it; literal spaces and
+  // symbol commands add one, and the body of \text{...} is scanned with spaces
+  // kept because those are shown as non-breaking spaces.
+  function mathSourceCandidates(source) {
+    var candidates = [];
+    function add(text, start, end) {
+      for (var index = 0; index < text.length; ++index) {
+        var key = mathCharKey(text.charAt(index));
+        if (key !== null) {
+          candidates.push({ key: key, start: start, end: end });
+        }
+      }
+    }
+    function scan(from, to, keepWhitespace) {
+      var index = from;
+      while (index < to) {
+        var ch = source.charAt(index);
+        if (ch === '\\') {
+          if (index + 1 >= to) {
+            ++index;
+            continue;
+          }
+          var next = source.charAt(index + 1);
+          if (/[A-Za-z]/.test(next)) {
+            var end = index + 2;
+            while (end < to && /[A-Za-z]/.test(source.charAt(end))) {
+              ++end;
+            }
+            var name = source.slice(index + 1, end);
+            if (name === 'begin' || name === 'end') {
+              var afterEnvironment = end;
+              var bracket = /^\s*\[[^\]]*\]/.exec(source.slice(afterEnvironment, to));
+              if (bracket) {
+                afterEnvironment += bracket[0].length;
+              }
+              for (var environmentGroup = 0; environmentGroup < 6; ++environmentGroup) {
+                var group = readTexGroup(source, afterEnvironment);
+                if (!group || group.end > to) {
+                  break;
+                }
+                afterEnvironment = group.end;
+              }
+              index = afterEnvironment;
+              continue;
+            }
+            if (Object.prototype.hasOwnProperty.call(MATH_SKIP_ARG_COUNT, name)) {
+              var afterSkip = end;
+              for (var skip = 0; skip < MATH_SKIP_ARG_COUNT[name]; ++skip) {
+                var skipGroup = readTexGroup(source, afterSkip);
+                if (!skipGroup || skipGroup.end > to) {
+                  break;
+                }
+                afterSkip = skipGroup.end;
+              }
+              index = afterSkip;
+              continue;
+            }
+            if (MATH_TEXT_COMMANDS[name] === true) {
+              var textGroup = readTexGroup(source, end);
+              if (textGroup && textGroup.contentEnd <= to) {
+                scan(textGroup.contentStart, textGroup.contentEnd, true);
+                index = textGroup.end;
+                continue;
+              }
+            }
+            if (Object.prototype.hasOwnProperty.call(MATH_COMMAND_TEXT, name)) {
+              add(MATH_COMMAND_TEXT[name], index, end);
+            }
+            index = end;
+            continue;
+          }
+          if (Object.prototype.hasOwnProperty.call(MATH_CONTROL_TEXT, next)) {
+            add(MATH_CONTROL_TEXT[next], index, index + 2);
+          }
+          index += 2;
+          continue;
+        }
+        if (ch === '{' || ch === '}' || ch === '^' || ch === '_' || ch === '&') {
+          ++index;
+          continue;
+        }
+        if (ch === '~') {
+          add(' ', index, index + 1);
+          ++index;
+          continue;
+        }
+        if (ch === ' ' || /\s/.test(ch)) {
+          if (keepWhitespace) {
+            add(' ', index, index + 1);
+          }
+          ++index;
+          continue;
+        }
+        add(ch, index, index + 1);
+        ++index;
+      }
+    }
+    scan(0, source.length, false);
+    return candidates;
+  }
+
+  function mathTopOffset(element) {
+    var style = element.getAttribute('style') || '';
+    var match = /top:\s*(-?\d+(?:\.\d+)?)/.exec(style);
+    return match ? parseFloat(match[1]) : null;
+  }
+
+  // Text nodes of a rendered formula in the order KaTeX read them from the
+  // source.  KaTeX's HTML output lays a fraction out denominator first and an
+  // aligned table column by column, so the DOM order is not the source order;
+  // those two containers are visited in source order here (fraction layers
+  // from the highest down, table rows across all columns).  Everything else
+  // already follows the source.
+  function mathOrderedTextNodes(katex) {
+    var root = katex.querySelector('.katex-html') || katex;
+    var ordered = [];
+
+    function visit(node) {
+      if (node.nodeType === 3) {
+        if (node.nodeValue) {
+          ordered.push(node);
+        }
+        return;
+      }
+      if (node.nodeType !== 1) {
+        return;
+      }
+      var element = node;
+      if (element.classList &&
+          (element.classList.contains('katex-mathml') ||
+           element.classList.contains('annotation') ||
+           element.tagName.toLowerCase() === 'svg')) {
+        return;
+      }
+      if (element.classList && element.classList.contains('mfrac')) {
+        var layers = [];
+        var vlist = element.querySelector('.vlist');
+        if (vlist) {
+          for (var child = vlist.firstElementChild; child; child = child.nextElementSibling) {
+            var top = mathTopOffset(child);
+            if (top !== null) {
+              layers.push({ element: child, top: top });
+            }
+          }
+        }
+        if (layers.length) {
+          layers.sort(function (left, right) { return left.top - right.top; });
+          for (var layerIndex = 0; layerIndex < layers.length; ++layerIndex) {
+            visitChildren(layers[layerIndex].element);
+          }
+          return;
+        }
+      }
+      if (element.classList && element.classList.contains('mtable')) {
+        var columns = [];
+        var columnIndex = 0;
+        for (var column = element.firstElementChild; column; column = column.nextElementSibling) {
+          if (column.classList && /(^|\s)col-align-/.test(column.className)) {
+            var columnList = column.querySelector('.vlist');
+            if (columnList) {
+              for (var row = columnList.firstElementChild; row; row = row.nextElementSibling) {
+                var rowTop = mathTopOffset(row);
+                if (rowTop !== null) {
+                  columns.push({ element: row, top: rowTop, column: columnIndex });
+                }
+              }
+            }
+            ++columnIndex;
+          }
+        }
+        if (columns.length) {
+          columns.sort(function (left, right) {
+            if (Math.abs(left.top - right.top) > 0.02) {
+              return left.top - right.top;
+            }
+            return left.column - right.column;
+          });
+          for (var cellIndex = 0; cellIndex < columns.length; ++cellIndex) {
+            visitChildren(columns[cellIndex].element);
+          }
+          return;
+        }
+      }
+      visitChildren(element);
+    }
+
+    function visitChildren(element) {
+      for (var child = element.firstChild; child; child = child.nextSibling) {
+        visit(child);
+      }
+    }
+
+    visitChildren(root);
+    return ordered;
+  }
+
+  // The source ranges for every character of a rendered formula.  A visible
+  // character picks the next unused source character of the same value; when
+  // KaTeX's layout order still differs from the source the alignment walks
+  // back, so a denominator still lands on its own source rather than a
+  // matching glyph elsewhere in the formula.
+  function collectMathMapping(katex, source) {
+    var candidates = mathSourceCandidates(source);
+    var used = [];
+    var cursor = 0;
+    var nodes = [];
+    function take(key) {
+      var index;
+      for (index = cursor; index < candidates.length; ++index) {
+        if (!used[index] && candidates[index].key === key) {
+          used[index] = true;
+          cursor = index + 1;
+          return candidates[index];
+        }
+      }
+      for (index = Math.min(cursor, candidates.length) - 1; index >= 0; --index) {
+        if (!used[index] && candidates[index].key === key) {
+          used[index] = true;
+          cursor = index + 1;
+          return candidates[index];
+        }
+      }
+      return null;
+    }
+    var textNodes = mathOrderedTextNodes(katex);
+    for (var nodeIndex = 0; nodeIndex < textNodes.length; ++nodeIndex) {
+      var node = textNodes[nodeIndex];
+      var value = node.nodeValue || '';
+      if (!value) {
+        continue;
+      }
+      var parent = node.parentElement;
+      if (parent && parent.closest &&
+          (parent.closest('annotation') || parent.closest('.katex-mathml'))) {
+        continue;
+      }
+      var chars = new Array(value.length);
+      for (var at = 0; at < value.length; ++at) {
+        var key = mathCharKey(value.charAt(at));
+        if (key === null) {
+          continue;
+        }
+        var picked = take(key);
+        if (picked) {
+          chars[at] = { start: picked.start, end: picked.end };
+        }
+      }
+      nodes.push({ node: node, chars: chars });
+    }
+    return { nodes: nodes };
+  }
+
+  // Every rendered formula with the source expression it came from, paired
+  // in reading order.  A repeated formula takes the next matching source
+  // occurrence rather than the first one again.
+  function mathMatches(source) {
+    var spans = mathSourceSpans(source);
+    var elements = markdown.querySelectorAll('.katex');
+    var matches = [];
+    var used = [];
+    var cursor = 0;
+    for (var index = 0; index < elements.length; ++index) {
+      var element = elements[index];
+      var tex = element.getAttribute('data-jvmd-tex');
+      if (tex === null) {
+        continue;
+      }
+      var found = -1;
+      for (var ahead = cursor; ahead < spans.length; ++ahead) {
+        if (!used[ahead] && spans[ahead].source === tex) {
+          found = ahead;
+          break;
+        }
+      }
+      if (found < 0) {
+        for (var back = 0; back < spans.length; ++back) {
+          if (!used[back] && spans[back].source === tex) {
+            found = back;
+            break;
+          }
+        }
+      }
+      if (found < 0 && spans.length === elements.length &&
+          index < spans.length && !used[index]) {
+        found = index;
+      }
+      if (found < 0) {
+        continue;
+      }
+      used[found] = true;
+      if (found >= cursor) {
+        cursor = found + 1;
+      }
+      matches.push({ element: element, span: spans[found] });
+    }
+    return matches;
+  }
+
+  function mathSpanForElement(katex) {
+    var matches = mathMatches(editor.value);
+    for (var index = 0; index < matches.length; ++index) {
+      if (matches[index].element === katex) {
+        return matches[index].span;
+      }
+    }
+    return null;
+  }
+
+  // The source math expressions an editor offset can belong to, mirroring
+  // extractMath: fenced code, inline code and footnote definitions never
+  // reach KaTeX, so they are masked out in place to preserve offsets.
+  var mathSpanCache = { text: null, spans: null };
+
+  function maskSourceRange(chars, from, to) {
+    for (var index = from; index < to; ++index) {
+      if (chars[index] !== '\n' && chars[index] !== '\r') {
+        chars[index] = ' ';
+      }
+    }
+  }
+
+  function mathSourceSpans(source) {
+    if (mathSpanCache.text === source) {
+      return mathSpanCache.spans;
+    }
+    var chars = source.split('');
+    var blocks = fencedBlocks(source);
+    for (var blockIndex = 0; blockIndex < blocks.length; ++blockIndex) {
+      var block = blocks[blockIndex];
+      maskSourceRange(chars, block.content.from, block.content.to);
+      for (var fenceIndex = 0; fenceIndex < block.fences.length; ++fenceIndex) {
+        maskSourceRange(chars, block.fences[fenceIndex].from, block.fences[fenceIndex].to);
+      }
+    }
+    var masked = chars.join('');
+    var inlinePattern = /(`{1,3})([\s\S]*?)\1(?!`)/g;
+    var inlineRanges = [];
+    var inlineMatch;
+    while ((inlineMatch = inlinePattern.exec(masked)) !== null) {
+      if (inlineMatch[2].indexOf('\n') !== -1 && inlineMatch[2].trim() === '') {
+        continue;
+      }
+      inlineRanges.push([inlineMatch.index, inlineMatch.index + inlineMatch[0].length]);
+    }
+    for (var inlineIndex = 0; inlineIndex < inlineRanges.length; ++inlineIndex) {
+      maskSourceRange(chars, inlineRanges[inlineIndex][0], inlineRanges[inlineIndex][1]);
+    }
+    masked = chars.join('');
+    var originalLines = source.split('\n');
+    var maskedLines = masked.split('\n');
+    var offsets = [];
+    var at = 0;
+    for (var line = 0; line < originalLines.length; ++line) {
+      offsets.push(at);
+      at += originalLines[line].length + 1;
+    }
+    var lineIndex = 0;
+    while (lineIndex < originalLines.length) {
+      var definition = /^ {0,3}\[\^([^\]\s]+)\]:[ \t]*(.*)$/.exec(maskedLines[lineIndex]);
+      if (!definition) {
+        ++lineIndex;
+        continue;
+      }
+      var next = lineIndex + 1;
+      for (; next < originalLines.length; ++next) {
+        var original = originalLines[next];
+        if (/^(?: {1,4}|\t)/.test(original) && original.trim() !== '') {
+          continue;
+        }
+        if (original.trim() === '' && next + 1 < originalLines.length &&
+            /^(?: {1,4}|\t)/.test(originalLines[next + 1])) {
+          continue;
+        }
+        break;
+      }
+      var from = offsets[lineIndex];
+      var to = next < offsets.length ? offsets[next] : source.length;
+      maskSourceRange(chars, from, to);
+      lineIndex = next;
+    }
+    var scan = chars.join('');
+    var pattern = new RegExp(MATH_PATTERN.source, 'g');
+    var spans = [];
+    var match;
+    while ((match = pattern.exec(scan)) !== null) {
+      var whole = match[0];
+      var start = match.index;
+      var end = start + whole.length;
+      var shortInline = match[3] !== undefined;
+      var openLength = shortInline ? 1 : 2;
+      var rawStart = start + openLength;
+      var rawEnd = end - openLength;
+      if (rawEnd <= rawStart) {
+        continue;
+      }
+      var raw = source.slice(rawStart, rawEnd);
+      if (raw.trim() === '') {
+        continue;
+      }
+      var lead = /^\s*/.exec(raw)[0].length;
+      var trail = /\s*$/.exec(raw)[0].length;
+      var contentStart = rawStart + lead;
+      var contentEnd = rawEnd - trail;
+      spans.push({
+        start: start,
+        end: end,
+        contentStart: contentStart,
+        contentEnd: contentEnd,
+        source: source.slice(contentStart, contentEnd),
+        display: !shortInline && (match[1] !== undefined || match[2] !== undefined)
+      });
+    }
+    mathSpanCache = { text: source, spans: spans };
+    return spans;
+  }
+
+  function rangeOffsetsInNode(range, node) {
+    var length = (node.nodeValue || '').length;
+    if (!length) {
+      return null;
+    }
+    try {
+      if (!range.intersectsNode(node)) {
+        return null;
+      }
+    } catch (error) {
+      return null;
+    }
+    var from = range.startContainer === node
+             ? clamp(range.startOffset, 0, length) : 0;
+    var to = range.endContainer === node
+           ? clamp(range.endOffset, 0, length) : length;
+    if (to <= from) {
+      return null;
+    }
+    return { from: from, to: to };
+  }
+
+  function mathSelectionSource(range, katex) {
+    var span = mathSpanForElement(katex);
+    if (!span) {
+      return null;
+    }
+    var mapping = collectMathMapping(katex, span.source);
+    var total = 0;
+    var chosen = 0;
+    var min = Infinity;
+    var max = -1;
+    for (var index = 0; index < mapping.nodes.length; ++index) {
+      var item = mapping.nodes[index];
+      for (var count = 0; count < item.chars.length; ++count) {
+        if (item.chars[count]) {
+          ++total;
+        }
+      }
+      var selected = rangeOffsetsInNode(range, item.node);
+      if (!selected) {
+        continue;
+      }
+      for (var at = selected.from; at < selected.to; ++at) {
+        var entry = item.chars[at];
+        if (!entry) {
+          continue;
+        }
+        ++chosen;
+        if (entry.start < min) {
+          min = entry.start;
+        }
+        if (entry.end > max) {
+          max = entry.end;
+        }
+      }
+    }
+    if (max <= min || !total || chosen === total) {
+      return { start: span.contentStart, end: span.contentEnd };
+    }
+    var slice = span.source.slice(min, max);
+    var depth = 0;
+    var balanced = true;
+    for (var scan = 0; scan < slice.length; ++scan) {
+      var ch = slice.charAt(scan);
+      if (ch === '\\') {
+        ++scan;
+        continue;
+      }
+      if (ch === '{') {
+        ++depth;
+      } else if (ch === '}') {
+        --depth;
+        if (depth < 0) {
+          balanced = false;
+          break;
+        }
+      }
+    }
+    if (!balanced || depth !== 0 || !slice.trim()) {
+      return { start: span.contentStart, end: span.contentEnd };
+    }
+    return {
+      start: span.contentStart + min,
+      end: span.contentStart + max
+    };
+  }
+
+  function paintMathSelection(source, start, end) {
+    var spans = mathSourceSpans(source);
+    var touched = false;
+    for (var spanIndex = 0; spanIndex < spans.length; ++spanIndex) {
+      var span = spans[spanIndex];
+      if (end <= span.start || start >= span.end) {
+        continue;
+      }
+      touched = true;
+      var matches = mathMatches(source);
+      var element = null;
+      for (var matchIndex = 0; matchIndex < matches.length; ++matchIndex) {
+        if (matches[matchIndex].span.start === span.start &&
+            matches[matchIndex].span.end === span.end) {
+          element = matches[matchIndex].element;
+          break;
+        }
+      }
+      if (!element) {
+        continue;
+      }
+      var mapping = collectMathMapping(element, span.source);
+      // Only the part of the formula the selection reaches is marked; a
+      // selection that runs past a delimiter still covers the whole formula.
+      var selectedFrom = Math.max(start, span.contentStart) - span.contentStart;
+      var selectedTo = Math.min(end, span.contentEnd) - span.contentStart;
+      var ranges = [];
+      var selected = 0;
+      for (var index = 0; index < mapping.nodes.length; ++index) {
+        var item = mapping.nodes[index];
+        var first = -1;
+        var last = -1;
+        for (var at = 0; at < item.chars.length; ++at) {
+          var entry = item.chars[at];
+          if (entry && entry.start < selectedTo && entry.end > selectedFrom) {
+            if (first < 0) {
+              first = at;
+            }
+            last = at;
+            ++selected;
+          }
+        }
+        if (first >= 0) {
+          ranges.push({ node: item.node, from: first, to: last + 1 });
+        }
+      }
+      if (!selected && selectedTo > 0 && selectedFrom < span.source.length) {
+        for (var allIndex = 0; allIndex < mapping.nodes.length; ++allIndex) {
+          var all = mapping.nodes[allIndex];
+          var allFirst = -1;
+          var allLast = -1;
+          for (var allAt = 0; allAt < all.chars.length; ++allAt) {
+            if (all.chars[allAt]) {
+              if (allFirst < 0) {
+                allFirst = allAt;
+              }
+              allLast = allAt;
+            }
+          }
+          if (allFirst >= 0) {
+            ranges.push({ node: all.node, from: allFirst, to: allLast + 1 });
+          }
+        }
+      }
+      for (var rangeIndex = 0; rangeIndex < ranges.length; ++rangeIndex) {
+        wrapSelectionNode(ranges[rangeIndex].node,
+                          ranges[rangeIndex].from,
+                          ranges[rangeIndex].to);
+      }
+    }
+    return touched;
+  }
+
+  // The node and local offset of a character boundary inside a word.  A word
+  // cut by inline markup records its parts, so an edge after one or more of
+  // them still lands in the node that holds that character.
+  function previewWordPoint(word, offset, atEnd) {
+    if (!word.parts) {
+      return { node: word.node, offset: word.start + offset };
+    }
+    var base = 0;
+    for (var index = 0; index < word.parts.length; ++index) {
+      var part = word.parts[index];
+      var length = part.to - part.from;
+      if (atEnd ? offset <= base + length : offset < base + length) {
+        return { node: part.node, offset: part.from + (offset - base) };
+      }
+      base += length;
+    }
+    var last = word.parts[word.parts.length - 1];
+    return { node: last.node, offset: last.to };
+  }
+
+  // Wraps the text between two character boundaries, inclusive of the text
+  // between them.  Whole nodes in the middle are taken as they are.
   function paintSelectionRun(words, run) {
     var first = words[run.start];
     var last = words[run.end - 1];
+    var startAt = previewWordPoint(first, run.from, false);
+    var endAt = previewWordPoint(last, run.to, true);
     var nodes = [];
     walkPreviewText(function (node) {
       nodes.push(node);
     }, true);
-    var fromIndex = nodes.indexOf(first.node);
-    var toIndex = nodes.indexOf(last.endNode);
-    if (fromIndex < 0 || toIndex < 0) {
+    var fromIndex = nodes.indexOf(startAt.node);
+    var toIndex = nodes.indexOf(endAt.node);
+    if (fromIndex < 0 || toIndex < 0 || toIndex < fromIndex) {
       return;
     }
     for (var index = fromIndex; index <= toIndex; ++index) {
       var text = nodes[index].nodeValue || '';
-      var start = 0;
-      var end = text.length;
-      if (index === fromIndex) {
-        start = Math.min(first.start + run.from, text.length);
-      }
-      if (index === toIndex) {
-        // The tail of the last word may begin before the node it ends in.
-        end = last.endOffset - (last.length - run.to);
-        end = Math.max(start, Math.min(end, text.length));
-      }
+      var start = index === fromIndex ? startAt.offset : 0;
+      var end = index === toIndex ? endAt.offset : text.length;
       wrapSelectionNode(nodes[index], start, end);
     }
   }
 
   function clearPreviewSelectionHits() {
-    if (!previewSelectionHits.length) {
+    if (!previewSelectionHits.length && !previewSelectionBoxes.length) {
       return;
     }
+    for (var box = 0; box < previewSelectionBoxes.length; ++box) {
+      var rect = previewSelectionBoxes[box];
+      if (rect.parentNode) {
+        rect.parentNode.removeChild(rect);
+      }
+    }
+    previewSelectionBoxes.length = 0;
     for (var index = 0; index < previewSelectionHits.length; ++index) {
       var mark = previewSelectionHits[index];
       var parent = mark.parentNode;
@@ -3984,6 +5268,11 @@ function collapseTabs(keep) {
     if (end <= start || end - start > SELECTION_MATCH_CHARS) {
       return;
     }
+    // A selection can cross from prose into a diagram or a formula.  The drawn
+    // part is painted where it maps, and the prose words around it are still
+    // matched below, so neither half is dropped because the other is present.
+    paintMermaidSelection(source, start, end);
+    paintMathSelection(source, start, end);
     var picked = selectionQuery(source, start, end);
     var query = picked.words;
     if (!query.length || query.length > SELECTION_MATCH_WORDS) {
@@ -3993,19 +5282,19 @@ function collapseTabs(keep) {
     var openEnd = picked.openEnd;
     var words = previewWords();
     var runs = selectionRuns(words, query, false, openStart, openEnd,
-                             picked.inside);
+                             picked.inside, picked.lastInside);
     if (!runs.length) {
       var lowered = [];
       for (var index = 0; index < query.length; ++index) {
         lowered.push(query[index].toLowerCase());
       }
       runs = selectionRuns(words, lowered, true, openStart, openEnd,
-                           picked.inside);
+                           picked.inside, picked.lastInside);
     }
     if (!runs.length) {
       return;
     }
-    var prefix = (wordAround(source, start) || query[0]).toLowerCase();
+    var prefix = sourceSelectionWord(source, start, query[0]);
     paintSelectionRun(words, nearestSelectionRun(runs, words, lineFromOffset(start),
                                                 source, start, prefix));
   }
@@ -4029,7 +5318,8 @@ function collapseTabs(keep) {
   // the preview, spot something to change, select it, and be in the editor.
   //
   // Looking a rendered phrase up in the source has the same trouble in reverse:
-  // the markup is not shown, and a paragraph's line breaks became spaces.  The
+  // the markup is not shown, and the source's line breaks are breaks on the
+  // page rather than plain spaces.  The
   // source lines the block was rendered from are blanked in place - each
   // construct replaced by spaces of its own length - so the words that survive
   // still sit at the offsets they have in the file, and the same word matching
@@ -4341,30 +5631,71 @@ function collapseTabs(keep) {
     return count;
   }
 
+  var previewPointProbe = document.createRange();
+
+  // Compares two points in document order, returning -1, 0 or 1.  Points in
+  // text nodes take a direct order test; element points fall back to Range.
+  function comparePreviewPoints(aNode, aOffset, bNode, bOffset) {
+    if (aNode === bNode) {
+      return aOffset < bOffset ? -1 : aOffset > bOffset ? 1 : 0;
+    }
+    if (aNode.nodeType === 3 && bNode.nodeType === 3) {
+      var position = aNode.compareDocumentPosition(bNode);
+      if (position & Node.DOCUMENT_POSITION_FOLLOWING) {
+        return -1;
+      }
+      if (position & Node.DOCUMENT_POSITION_PRECEDING) {
+        return 1;
+      }
+      return 0;
+    }
+    previewPointProbe.setStart(aNode, aOffset);
+    previewPointProbe.setEnd(aNode, aOffset);
+    var where = previewPointProbe.comparePoint(bNode, bOffset);
+    return where < 0 ? 1 : where > 0 ? -1 : 0;
+  }
+
+  // The word strictly around a point, used for the end of a selection that
+  // stops in the middle of a word.  A word split over inline nodes starts in
+  // one text node and ends in another, so the whole DOM range is compared
+  // rather than the characters of one node.
+  function previewWordContaining(words, node, offset) {
+    for (var index = 0; index < words.length; ++index) {
+      var word = words[index];
+      var fromStart = comparePreviewPoints(node, offset, word.node, word.start);
+      if (fromStart <= 0) {
+        return null;
+      }
+      var toEnd = comparePreviewPoints(node, offset, word.endNode, word.endOffset);
+      if (toEnd < 0) {
+        return word;
+      }
+      if (toEnd === 0) {
+        return null;
+      }
+    }
+    return null;
+  }
+
   // Where the selection starts on the page, and the word it starts in.  A drag
   // can begin in the middle of a word - "ownload" out of "Download" - and then
   // the query's first word is only a tail, which never tells two look-alikes
-  // apart.  The whole word is the thing to count.
-  function previewSelectionAnchor(range) {
-    var spoken = previewWords();
-    var container = range.startContainer;
+  // apart.  The whole word is the thing to count.  A word split across inline
+  // nodes still has one range, so a point in any of its nodes is inside it.
+  function previewSelectionAnchor(range, spoken) {
+    var words = spoken || previewWords();
+    var node = range.startContainer;
     var offset = range.startOffset;
-    // A drag that began in the middle of a word begins at a point the word
-    // starts before, so the word containing it is the one to count - not the
-    // next one, which is what comparing word starts finds.
-    if (container && container.nodeType === 3) {
-      for (var index = 0; index < spoken.length; ++index) {
-        var word = spoken[index];
-        var length = container.nodeValue ? container.nodeValue.length : 0;
-        if (word.node === container && offset >= word.start &&
-            offset < Math.min(length, word.start + word.text.length)) {
-          return { words: spoken, index: index, word: word.lower };
-        }
+    for (var index = 0; index < words.length; ++index) {
+      var word = words[index];
+      var fromStart = comparePreviewPoints(word.node, word.start, node, offset);
+      var toEnd = comparePreviewPoints(node, offset, word.endNode, word.endOffset);
+      if (fromStart <= 0 && toEnd < 0) {
+        return { words: words, index: index, word: word.lower,
+                 inside: fromStart < 0 };
       }
-    }
-    for (var place = 0; place < spoken.length; ++place) {
-      if (range.comparePoint(spoken[place].node, spoken[place].start) >= 0) {
-        return { words: spoken, index: place, word: spoken[place].lower };
+      if (fromStart > 0) {
+        return { words: words, index: index, word: word.lower, inside: false };
       }
     }
     return null;
@@ -4396,19 +5727,45 @@ function collapseTabs(keep) {
       }
       return;
     }
+    var startElement = range.startContainer;
+    if (startElement.nodeType !== 1) {
+      startElement = startElement.parentNode;
+    }
+    var mermaidBlock = startElement && startElement.closest
+                     ? startElement.closest('.mermaid-block') : null;
+    if (mermaidBlock) {
+      var mapped = mermaidSelectionSource(range, mermaidBlock);
+      if (mapped) {
+        clearPreviewSelectionHits();
+        setTimeout(function () {
+          focusPreviewSelectionSource(mapped.start, mapped.end);
+        }, 0);
+        return;
+      }
+    }
+    var endElement = range.endContainer;
+    if (endElement.nodeType !== 1) {
+      endElement = endElement.parentNode;
+    }
+    var mathStart = startElement && startElement.closest
+                  ? startElement.closest('.katex') : null;
+    var mathEnd = endElement && endElement.closest
+                ? endElement.closest('.katex') : null;
+    if (mathStart && mathStart === mathEnd) {
+      var mappedMath = mathSelectionSource(range, mathStart);
+      if (mappedMath) {
+        clearPreviewSelectionHits();
+        setTimeout(function () {
+          focusPreviewSelectionSource(mappedMath.start, mappedMath.end);
+        }, 0);
+        return;
+      }
+    }
     var first = previewBlockOf(range.startContainer);
     var last = previewBlockOf(range.endContainer) || first;
     if (!first) {
       return;
     }
-    // A drag can start and stop inside words; the words holding those edges are
-    // matched by their ends, as in the other direction.
-    var openStart = range.startContainer.nodeType === 3 && range.startOffset > 0 &&
-                    isSelectionWordCharacter(
-                      range.startContainer.nodeValue.charAt(range.startOffset - 1));
-    var openEnd = range.endContainer.nodeType === 3 && range.endOffset > 0 &&
-                  isSelectionWordCharacter(
-                    range.endContainer.nodeValue.charAt(range.endOffset - 1));
 
     // The mark is rebuilt from the editor selection below; the old one has to go
     // first, or a selection made here would leave the previous one painted.
@@ -4421,13 +5778,31 @@ function collapseTabs(keep) {
     var source = editor.value;
     var starts = lineStarts(source);
     var lines = linesForPreviewBlocks(first, last);
-    // Without the block's own lines the same words exist elsewhere in the file,
-    // so the count of look-alikes before the selection is what picks the right
-    // one.  It is read here, while the selection still points into live nodes.
+    // A drag can start and stop inside words; the preview's word model says
+    // where those edges fall, including a word split across inline nodes.
+    var spoken = previewWords();
+    var anchor = previewSelectionAnchor(range, spoken);
+    var openStart = Boolean(anchor && anchor.inside);
+    var endAnchor = previewWordContaining(spoken, range.endContainer, range.endOffset);
+    var openEnd = Boolean(endAnchor);
     // A selection inside a single word needs that whole word too, to keep the
-    // fragment from matching a shorter word elsewhere.
-    var anchor = lines.exact ? null : previewSelectionAnchor(range);
-    var wanted = anchor ? occurrencesBefore(anchor.words, anchor.index, anchor.word) : 0;
+    // fragment from matching a shorter word elsewhere.  Inside the block's own
+    // lines the count only covers that block, since the search starts at its
+    // first line; repeated words inside the block still have to be told apart.
+    var wanted = 0;
+    if (anchor) {
+      if (lines.exact) {
+        for (var before = 0; before < anchor.index; ++before) {
+          var earlier = anchor.words[before];
+          if (first.contains(earlier.node) &&
+              earlier.lower.lastIndexOf(anchor.word, 0) === 0) {
+            ++wanted;
+          }
+        }
+      } else {
+        wanted = occurrencesBefore(anchor.words, anchor.index, anchor.word);
+      }
+    }
     var prefix = anchor ? anchor.word : query[0].toLowerCase();
 
     clearPreviewSelectionHits();
@@ -4439,23 +5814,28 @@ function collapseTabs(keep) {
       return;
     }
     var runs = selectionRuns(words, query, false, openStart, openEnd,
-                             anchor ? anchor.word : null);
+                             openStart && anchor ? anchor.word : null,
+                             openEnd && endAnchor ? endAnchor.lower : null);
     if (!runs.length) {
       var lowered = [];
       for (var index = 0; index < query.length; ++index) {
         lowered.push(query[index].toLowerCase());
       }
       runs = selectionRuns(words, lowered, true, openStart, openEnd,
-                           anchor ? anchor.word : null);
+                           openStart && anchor ? anchor.word : null,
+                           openEnd && endAnchor ? endAnchor.lower : null);
     }
     if (!runs.length) {
       return;  // nothing in the source spells this: leave the editor alone
     }
 
-    // Inside the block's own lines the first run is the one the reader pointed
-    // at, because the search never left the block.  Without them, the count of
-    // look-alikes before the selection is what tells two of them apart.
-    var run = lines.exact ? runs[0] : ordinalRun(runs, wanted, words, prefix);
+    // Inside the block's own lines the first matching run is still not always
+    // the one the reader pointed at: a word repeated in the same paragraph has
+    // another run before it.  The count picks it out there too, and without
+    // an anchor the search never left the block and the first run is all we
+    // have to go on.
+    var run = lines.exact && !anchor ? runs[0]
+                                     : ordinalRun(runs, wanted, words, prefix);
     // The browser finishes the release after the handlers return, and that
     // includes putting the focus where the click landed: taking it here would be
     // undone a moment later, leaving the source selected but unpainted.  One
@@ -6088,10 +7468,12 @@ function collapseTabs(keep) {
 
   function boot() {
     if (window.marked) {
-      // A single newline is a soft break: the two lines join in one paragraph,
-      // as they do in the dialect this reads.  A line that really wants to end
-      // carries two spaces or a backslash, or an explicit <br>.
-      window.marked.use({ gfm: true, breaks: false, extensions: [footnoteExtension] });
+      // A single newline ends the line in the preview, as it does in the
+      // source: the two lines sit one under the other instead of joining into
+      // one paragraph.  This is GFM's hard-break flavour, the one GitHub uses
+      // in comments; it is not the dialect's rule for files, where a newline
+      // only separates the lines in the source.
+      window.marked.use({ gfm: true, breaks: true, extensions: [footnoteExtension] });
     }
 
     document.documentElement.dataset.theme = state.settings.dark ? 'dark' : 'light';

@@ -29,3 +29,6 @@ desktop.ini
 
 # Logs written by --log
 *.log
+
+# The draft body of the next release, reviewed before publishing.
+RELEASENOTE.md
